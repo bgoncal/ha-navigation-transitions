@@ -87,21 +87,44 @@
   const isSupported = () =>
     typeof document.startViewTransition === "function" && isNarrow();
 
+  /**
+   * Wrap a synchronous DOM-affecting `fn` (typically the original
+   * pushState/replaceState) in a view transition.
+   *
+   * IMPORTANT: `fn` runs synchronously *before* `startViewTransition` is
+   * called. We can't run it inside the API's callback, because the
+   * callback is invoked asynchronously — and Home Assistant's `navigate()`
+   * fires `location-changed` synchronously right after `pushState` returns.
+   * If we deferred `pushState`, HA's router would read the old URL and the
+   * navigation would silently fail (requiring a second tap).
+   *
+   * Sequence:
+   *   1. fn() runs sync → URL changes; DOM is still old (HA hasn't reacted).
+   *   2. startViewTransition() captures the "before" snapshot (old DOM).
+   *   3. We return; HA's `fireEvent("location-changed")` runs sync after.
+   *   4. HA's listener mutates state; Lit re-renders on its microtask queue.
+   *   5. Next frame: API takes "after" snapshot — DOM is now new.
+   *   6. Animation plays.
+   */
   const withTransition = (fn, direction) => {
     if (!isSupported()) {
       fn();
       return;
     }
     const root = document.documentElement;
+    fn();
     root.dataset.haNavTransition = direction;
     let transition;
     try {
-      transition = document.startViewTransition(() => fn());
+      // Empty callback — the DOM mutation was done above. The API will
+      // capture the "after" snapshot on the next render frame, by which
+      // time HA's location-changed listener and Lit's render microtasks
+      // have flushed.
+      transition = document.startViewTransition(() => {});
     } catch (err) {
       delete root.dataset.haNavTransition;
       // eslint-disable-next-line no-console
       console.warn("[ha-nav-transitions] startViewTransition failed", err);
-      fn();
       return;
     }
     const cleanup = () => {
